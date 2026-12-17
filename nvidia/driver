@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Gets the NVIDIA driver loaded for the kernel this machine is running, when
+# `nvidia-smi` fails because the driver was installed for another kernel
+# (`modprobe nvidia` says "Module nvidia not found").
+#
+#   bash model-serving/nvidia/driver          say what it found and would do, ask, then do it
+#   bash model-serving/nvidia/driver --check  say what it found and would do; change nothing
+#
+# It never changes which kernel the machine starts on and never restarts it.
+# See nvidia/driver.md.
+set -euo pipefail
+
+check=0
+[ "${1:-}" = "--check" ] && check=1
+k="$(uname -r)"
+say() { printf '%s\n' "$*"; }
+
+say "Running kernel: $k"
+say "Kernels with modules installed: $(ls /lib/modules | grep -E '^[0-9]' | tr '\n' ' ')"
+
+if modinfo nvidia >/dev/null 2>&1; then
+  say "The driver is installed for this kernel."
+  if [ "$check" = 0 ]; then sudo modprobe nvidia && nvidia-smi; fi
+  exit 0
+fi
+say "The driver is not installed for this kernel."
+
+# 1. Ready-made module packages: linux-modules-nvidia-<series>-<kernel>.
+want=()
+while read -r pkg; do
+  [ -n "$pkg" ] || continue
+  for v in $(ls /lib/modules | grep -E '^[0-9]'); do
+    [ "$v" != "$k" ] || continue
+    case "$pkg" in *"-$v") want+=("${pkg%-"$v"}-$k") ;; esac
+  done
+done < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-modules-nvidia-*' 2>/dev/null | awk '$1 ~ /^ii/ {print $2}')
+
+if [ "${#want[@]}" -gt 0 ]; then
+  say "Installed for another kernel: $(dpkg-query -W -f='${Package} ' 'linux-modules-nvidia-*' 2>/dev/null)"
+  avail=()
+  for p in "${want[@]}"; do
+    if apt-cache show "$p" >/dev/null 2>&1; then avail+=("$p"); fi
+  done
+  if [ "${#avail[@]}" -eq 0 ] && [ "$check" = 0 ]; then
+    say "Refreshing the package lists (sudo apt-get update)..."
+    sudo apt-get update -qq || true
+    for p in "${want[@]}"; do
+      if apt-cache show "$p" >/dev/null 2>&1; then avail+=("$p"); fi
+    done
+  fi
+  if [ "${#avail[@]}" -eq 0 ]; then
+    say "Wanted: ${want[*]}"
+    say "None of those is offered by this machine's package sources. Offered for this kernel:"
+    apt-cache search linux-modules-nvidia 2>/dev/null | grep -- "$k" || say "  (nothing)"
+    exit 1
+  fi
+  say "Would install: ${avail[*]}"
+  [ "$check" = 1 ] && exit 0
+  read -r -p "Install now? [y/N] " a
+  [ "$a" = y ] || [ "$a" = Y ] || { say "Nothing was changed."; exit 0; }
+  sudo apt-get install -y "${avail[@]}"
+  sudo modprobe nvidia
+  nvidia-smi
+  exit 0
+fi
+
+# 2. A driver built on the machine (DKMS).
+if command -v dkms >/dev/null && dkms status 2>/dev/null | grep -qi nvidia; then
+  say "The driver is built on this machine (DKMS):"
+  dkms status | grep -i nvidia
+  say "Would install linux-headers-$k if missing, then build the driver for $k."
+  [ "$check" = 1 ] && exit 0
+  read -r -p "Build now? [y/N] " a
+  [ "$a" = y ] || [ "$a" = Y ] || { say "Nothing was changed."; exit 0; }
+  [ -d "/lib/modules/$k/build" ] || sudo apt-get install -y "linux-headers-$k"
+  sudo dkms autoinstall -k "$k"
+  sudo modprobe nvidia
+  nvidia-smi
+  exit 0
+fi
+
+say "No NVIDIA module package and no DKMS driver was found, so there is nothing to copy the choice of driver from."
+say "NVIDIA packages installed:"
+dpkg-query -W -f='  ${Package} ${Version}\n' '*nvidia*' 2>/dev/null | head -30
+say "Driver files on disk:"
+find /lib/modules -name 'nvidia.ko*' 2>/dev/null | sed 's/^/  /'
+exit 1

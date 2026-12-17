@@ -14,6 +14,12 @@ bash model-serving/<approach>/<script>
 |---|---|---|---|---|
 | vLLM | `vllm/qwen4-spark` | Qwen4-35B-A3B (FP8) | NVIDIA DGX Spark, 128 GB | [vllm/qwen4-spark.md](vllm/qwen4-spark.md) |
 
+Fixes for the machines themselves:
+
+| Script | When | Page |
+|---|---|---|
+| `nvidia/driver` | `nvidia-smi` fails because the driver was installed for another kernel | [nvidia/driver.md](nvidia/driver.md) |
+
 ## Rules for what goes here
 
 - This repository is public. Nothing about a client, no addresses, no keys.
