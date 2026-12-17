@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Prints the state of a machine's kernels and NVIDIA driver in one screen, to
+# paste to whoever is helping. Read-only: changes nothing, needs no sudo.
+#   bash model-serving/nvidia/report
+set -u
+k="$(uname -r)"
+echo "== machine: $(cat /sys/class/dmi/id/product_name 2>/dev/null) | kernel: $k | $(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-?}") | dgx: $(sed -n 's/^DGX_SWBUILD_VERSION=//p' /etc/dgx-release 2>/dev/null | tr -d '"' | tail -1)"
+echo "== /boot"
+ls /boot 2>/dev/null | grep -E '^(vmlinuz|initrd)' | tr '\n' ' '; echo
+echo "== driver files"
+find /lib/modules -name 'nvidia.ko*' 2>/dev/null
+echo "== packages (status name version); ii = fully installed"
+dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' 2>/dev/null \
+  | grep -E ' (nvidia-(driver|dkms|kernel|utils|compute-utils|container|modprobe)|libnvidia-(compute|cfg1|common)|linux-(image|modules|modules-nvidia|headers|nvidia)[-a-z0-9.]*)' \
+  | grep -E 'nvidia' | grep -v -E 'linux-(tools|cloud-tools)' | head -45
+echo "== held"
+apt-mark showhold 2>/dev/null | tr '\n' ' '; echo
+echo "== half-installed"
+dpkg --audit 2>/dev/null | head -8
+echo "== offered for this kernel"
+apt-cache search "linux-modules-nvidia" 2>/dev/null | grep -F -- "$k" | awk '{print $1}' | tr '\n' ' '; echo
+for p in $(apt-cache search "linux-modules-nvidia" 2>/dev/null | grep -F -- "$k" | awk '{print $1}' | grep -E 'nvidia-[0-9]+' | head -3); do
+  echo "-- $p: $(apt-cache show "$p" 2>/dev/null | sed -n 's/^Version: //p' | head -1)"
+  apt-cache show "$p" 2>/dev/null | sed -n 's/^Depends: //p' | head -1
+done
+echo "== driver builds offered"
+for p in nvidia-driver-580-open nvidia-kernel-common-580; do echo "-- $p: $(apt-cache madison "$p" 2>/dev/null | awk '{print $3}' | sort -u | tr '\n' ' ')"; done
+echo "== upgradable: $(apt list --upgradable 2>/dev/null | grep -c /)"

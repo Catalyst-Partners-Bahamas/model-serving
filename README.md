@@ -18,6 +18,7 @@ Fixes for the machines themselves:
 
 | Script | When | Page |
 |---|---|---|
+| `nvidia/report` | Before anything else: one screen of the machine's kernels and driver state, to paste to whoever is helping. Read-only | |
 | `nvidia/driver` | `nvidia-smi` fails because the driver was installed for another kernel | [nvidia/driver.md](nvidia/driver.md) |
 | `nvidia/kernel` | The driver cannot be installed for the running kernel: start once on the kernel that has it, with a way back | [nvidia/kernel.md](nvidia/kernel.md) |
 
