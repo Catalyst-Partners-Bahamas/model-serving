@@ -22,7 +22,14 @@ MODEL="${MODEL:-Qwen/Qwen4-35B-A3B-FP8}"
 GPU_UTIL="${GPU_UTIL:-0.62}"
 
 command -v docker >/dev/null || { echo "docker is not installed" >&2; exit 1; }
-docker info >/dev/null 2>&1 || { echo "this user cannot use docker: sudo usermod -aG docker \$USER, then sign out and in" >&2; exit 1; }
+if ! err="$(docker info 2>&1 >/dev/null)"; then
+  case "$err" in
+    *"permission denied"*) echo "this user cannot use docker: sudo usermod -aG docker \$USER, then sign out and in" >&2 ;;
+    *"Cannot connect"* | *"cannot connect"*) echo "docker is not running: sudo systemctl enable --now docker" >&2 ;;
+    *) printf '%s\n' "$err" >&2 ;;
+  esac
+  exit 1
+fi
 
 # Classification and tool use want direct answers; the model thinks first unless told not to.
 thinking=(--default-chat-template-kwargs '{"enable_thinking":false}')
