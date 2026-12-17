@@ -18,6 +18,21 @@ if [ "${1:-}" = send ]; then
   exit 0
 fi
 k="$(uname -r)"
+if [ "${1:-}" = brief ]; then
+  # Seven short lines, for a screen that has to be read out or photographed.
+  all="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' 2>/dev/null | grep -i nvidia)"
+  short() { sed 's/-0ubuntu[^ ]*//; s/linux-modules-nvidia-//'; }
+  ko="$(find /lib/modules -name 'nvidia.ko*' 2>/dev/null | head -1)"
+  echo "1 k=$k ko=$(printf '%s' "$ko" | sed -n 's#^/lib/modules/\([^/]*\)/.*#\1#p') $(modinfo -F version "$ko" 2>/dev/null)"
+  echo "2 pkgs ii=$(printf '%s\n' "$all" | grep -c '^ii') rc=$(printf '%s\n' "$all" | grep -c '^rc') other=$(printf '%s\n' "$all" | grep -v '^ii' | grep -v '^rc' | grep -c .)"
+  echo "3 notok: $(printf '%s\n' "$all" | grep -v '^ii' | grep -v '^rc' | awk '{print $1 ":" $2}' | head -4 | tr '\n' ' ')"
+  echo "4 drv: $(printf '%s\n' "$all" | awk '$2 ~ /^nvidia-(driver|kernel-common|utils)-[0-9]/ {print $1 ":" $2 "=" $3}' | short | tr '\n' ' ')"
+  echo "5 mods: $(printf '%s\n' "$all" | awk '$2 ~ /^linux-modules-nvidia-[0-9]/ {print $1 ":" $2}' | short | tr '\n' ' ')"
+  off="$(apt-cache search linux-modules-nvidia 2>/dev/null | awk '{print $1}' | grep -F -- "-$k" | grep -E 'nvidia-[0-9]+')"
+  echo "6 offered: $(for p in $off; do printf '%s needs %s; ' "$(printf '%s' "$p" | short | sed "s/-$k//")" "$(apt-cache show "$p" 2>/dev/null | sed -n 's/^Depends: //p' | head -1 | tr ',' '\n' | sed -n 's/.*nvidia-kernel-common-[0-9]* ([<>=]* *\([^)]*\)).*/\1/p' | head -1)"; done)"
+  echo "7 builds: $(apt-cache madison nvidia-kernel-common-580 2>/dev/null | awk '{print $3}' | short | sort -u | tr '\n' ' ') held=$(apt-mark showhold 2>/dev/null | grep -c .) audit=$(dpkg --audit 2>/dev/null | grep -c .)"
+  exit 0
+fi
 echo "== machine: $(cat /sys/class/dmi/id/product_name 2>/dev/null) | kernel: $k | $(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-?}") | dgx: $(sed -n 's/^DGX_SWBUILD_VERSION=//p' /etc/dgx-release 2>/dev/null | tr -d '"' | tail -1)"
 echo "== /boot"
 ls /boot 2>/dev/null | grep -E '^(vmlinuz|initrd)' | tr '\n' ' '; echo
