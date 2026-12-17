@@ -21,6 +21,16 @@ and installs the same ones for this kernel (or rebuilds a DKMS driver for
 it), loads the driver and runs `nvidia-smi`. It does not change which kernel
 the machine starts on and does not restart it.
 
+**When the versions do not match.** The driver has a part inside the kernel
+and a part outside it, and both must be the same build. If the modules offered
+for the running kernel were built for another build than the one installed
+(apt says "unmet dependencies"), the script brings the rest of the driver to
+the build those modules need, in one transaction, removes the on-machine
+(DKMS) build of the driver, and holds the packages so a later update does not
+undo it. It lists what it would change first, and stops without changing
+anything if apt would remove any other package. Release the hold later with
+`sudo apt-mark unhold <packages>` when the machine is updated properly.
+
 If the package sources do not offer the driver for the running kernel, it
 says so and lists what they do offer. The other route is to start the machine
 on the kernel that has the driver, which should only be done by someone who

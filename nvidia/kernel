@@ -54,6 +54,8 @@ look() {
 pick() {
   [ -n "$target" ] || die "No kernel on this machine has the NVIDIA driver."
   [ "$target" != "$running" ] || die "This machine already runs the kernel that has the driver ($running). Try: sudo modprobe nvidia"
+  # A kernel with no initrd cannot mount the disk: the machine would stop during start-up.
+  [ -s "/boot/initrd.img-$target" ] || die "$target has no /boot/initrd.img-$target, so it cannot start. It was left half installed. Use nvidia/driver to stay on $running."
   line="$(entries | awk -F'|' -v k="$target" '$4 == k && $3 !~ /recovery/ {print; exit}')"
   [ -n "$line" ] || die "The boot menu has no entry for $target. Run: sudo update-grub, then try again."
   sub="$(printf '%s' "$line" | cut -d'|' -f2)"

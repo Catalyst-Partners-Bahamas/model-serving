@@ -12,6 +12,14 @@ uname -r && nvidia-smi                    # after it is back
 bash model-serving/nvidia/kernel keep     # only if both are right: make it permanent
 ```
 
+## Read this first
+
+Prefer `nvidia/driver`, which keeps the machine on the kernel it runs. On the
+DGX Spark family an update in September 2026 left kernel `7.0.0-1019-nvidia`
+half installed on many machines (the kernel file without its initrd), and a
+machine started on it stops during start-up. `try` refuses a kernel that has
+no initrd, but it cannot tell whether a kernel is otherwise sound.
+
 ## What `try` does
 
 - Tells the boot loader to use the kernel that has the driver for the next
