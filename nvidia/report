@@ -1,8 +1,22 @@
 #!/usr/bin/env bash
 # Prints the state of a machine's kernels and NVIDIA driver in one screen, to
 # paste to whoever is helping. Read-only: changes nothing, needs no sudo.
-#   bash model-serving/nvidia/report
+#   bash model-serving/nvidia/report         print it
+#   bash model-serving/nvidia/report send    also upload it to paste.rs and print a short link
+#
+# `send` is for a terminal that cannot be copied from. What is uploaded is
+# exactly what is printed: kernel and package names and versions. No host
+# name, address, user name or key. paste.rs is a public paste service: anyone
+# who has the link can read it. Remove it with: curl -X DELETE <link>
 set -u
+if [ "${1:-}" = send ]; then
+  out="$(bash "$0")"
+  printf '%s\n' "$out"
+  link="$(printf '%s\n' "$out" | curl -s -m 30 --data-binary @- https://paste.rs/)" || link=""
+  echo
+  case "$link" in https://paste.rs/*) echo "LINK: $link" ;; *) echo "Could not upload (no route to paste.rs?). Nothing was sent." ;; esac
+  exit 0
+fi
 k="$(uname -r)"
 echo "== machine: $(cat /sys/class/dmi/id/product_name 2>/dev/null) | kernel: $k | $(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-?}") | dgx: $(sed -n 's/^DGX_SWBUILD_VERSION=//p' /etc/dgx-release 2>/dev/null | tr -d '"' | tail -1)"
 echo "== /boot"
