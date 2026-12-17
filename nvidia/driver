@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Gets the NVIDIA driver loaded for the kernel this machine is running, when
-# `nvidia-smi` fails because the driver was installed for another kernel
+# `nvidia-smi` fails because the driver's kernel part is missing for it
 # (`modprobe nvidia` says "Module nvidia not found").
 #
 #   bash model-serving/nvidia/driver          say what it found and would do, ask, then do it
@@ -14,120 +14,113 @@ check=0
 [ "${1:-}" = "--check" ] && check=1
 k="$(uname -r)"
 say() { printf '%s\n' "$*"; }
+installed() { dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' "$@" 2>/dev/null | awk '$1 ~ /^ii/ {print $2 " " $3}'; }
 
 say "Running kernel: $k"
-say "Kernels with modules installed: $(ls /lib/modules | grep -E '^[0-9]' | tr '\n' ' ')"
 
 if modinfo nvidia >/dev/null 2>&1; then
   say "The driver is installed for this kernel."
   if [ "$check" = 0 ]; then sudo modprobe nvidia && nvidia-smi; fi
   exit 0
 fi
-say "The driver is not installed for this kernel."
 
-# 1. Ready-made module packages: linux-modules-nvidia-<series>-<kernel>.
-want=()
-while read -r pkg; do
-  [ -n "$pkg" ] || continue
-  for v in $(ls /lib/modules | grep -E '^[0-9]'); do
-    [ "$v" != "$k" ] || continue
-    case "$pkg" in *"-$v") want+=("${pkg%-"$v"}-$k") ;; esac
-  done
-done < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'linux-modules-nvidia-*' 2>/dev/null | awk '$1 ~ /^ii/ {print $2}')
+# Which driver the machine has: nvidia-driver-580-open -> series 580, flavour -open.
+drv="$(installed 'nvidia-driver-*' | awk '$1 ~ /^nvidia-driver-[0-9]+(-open)?$/ {print $1; exit}')"
+series="$(printf '%s' "$drv" | sed -n 's/^nvidia-driver-\([0-9]*\).*/\1/p')"
+flavour=""
+case "$drv" in *-open) flavour="-open" ;; esac
+if [ -z "$series" ]; then
+  series="$(installed 'nvidia-kernel-common-*' | sed -n 's/^nvidia-kernel-common-\([0-9]*\) .*/\1/p' | head -1)"
+  [ -n "$(installed "nvidia-kernel-source-$series-open")" ] && flavour="-open"
+fi
+common="nvidia-kernel-common-$series"
+cur="$(installed "$common" | awk '{print $2; exit}')"
+mod="linux-modules-nvidia-${series}${flavour}-$k"
+ko="$(find /lib/modules -name 'nvidia.ko*' 2>/dev/null | sed -n 's#^/lib/modules/\([^/]*\)/.*#\1#p' | sort -u | tr '\n' ' ')"
 
-if [ "${#want[@]}" -gt 0 ]; then
-  say "Installed for another kernel: $(dpkg-query -W -f='${Package} ' 'linux-modules-nvidia-*' 2>/dev/null)"
-  avail=()
-  for p in "${want[@]}"; do
-    if apt-cache show "$p" >/dev/null 2>&1; then avail+=("$p"); fi
-  done
-  if [ "${#avail[@]}" -eq 0 ] && [ "$check" = 0 ]; then
-    say "Refreshing the package lists (sudo apt-get update)..."
-    sudo apt-get update -qq || true
-    for p in "${want[@]}"; do
-      if apt-cache show "$p" >/dev/null 2>&1; then avail+=("$p"); fi
-    done
-  fi
-  if [ "${#avail[@]}" -eq 0 ]; then
-    say "Wanted: ${want[*]}"
-    say "None of those is offered by this machine's package sources. Offered for this kernel:"
-    apt-cache search linux-modules-nvidia 2>/dev/null | grep -- "$k" || say "  (nothing)"
-    exit 1
-  fi
-  if apt-get -s install "${avail[@]}" >/dev/null 2>&1; then
-    say "Would install: ${avail[*]}"
-    [ "$check" = 1 ] && exit 0
-    read -r -p "Install now? [y/N] " a
-    [ "$a" = y ] || [ "$a" = Y ] || { say "Nothing was changed."; exit 0; }
-    sudo apt-get install -y "${avail[@]}"
-    sudo modprobe nvidia
-    nvidia-smi
-    exit 0
-  fi
+summary() {
+  say "SUMMARY: drv=${drv:-none} cur=${cur:-none} mod=$mod offered=${offered:-?} needs=${base:-?} ko=${ko:-none} dkms=$(command -v dkms >/dev/null && echo yes || echo no)"
+}
 
-  # The module package for this kernel was built for another build of the
-  # driver than the one installed. Bring the rest of the driver to the build
-  # the module package needs, in one transaction.
-  mod="${avail[0]}"
-  series="$(printf '%s' "$mod" | sed -n 's/^linux-modules-nvidia-\([0-9]*\).*/\1/p')"
-  common="nvidia-kernel-common-$series"
-  cur="$(dpkg-query -W -f='${Version}' "$common" 2>/dev/null || true)"
-  base="$(apt-cache show "$mod" 2>/dev/null | sed -n 's/^Depends: //p' | head -1 | tr ',' '\n' | sed -n "s/.*$common ([<>=]* *\([^)]*\)).*/\1/p" | head -1)"
-  [ -n "$series" ] && [ -n "$cur" ] && [ -n "$base" ] || { say "Cannot tell which driver build $mod needs. Its dependencies:"; apt-cache show "$mod" | grep '^Depends:'; exit 1; }
-  base="${base%-[0-9]}"
-  ver="$(apt-cache madison "$common" 2>/dev/null | awk '{print $3}' | grep -F -- "$base" | head -1)"
-  say "Driver build installed:        $cur"
-  say "Build the $k modules need: $base"
-  [ -n "$ver" ] || { say "That build of $common is no longer offered by this machine's package sources. Offered:"; apt-cache madison "$common" | awk '{print "  " $3}'; exit 1; }
+if [ -z "$series" ] || [ -z "$cur" ]; then
+  offered="?"; summary
+  say "No NVIDIA driver packages are installed, so there is nothing to match."
+  exit 1
+fi
+say "Driver installed: ${drv:-$common} $cur"
 
-  args=("$mod")
-  held=()
-  while read -r p; do
-    [ -n "$p" ] || continue
-    case "$p" in
-      nvidia-dkms-*) args+=("$p-") ;;   # built on the machine; replaced by the ready-made modules
-      *) if apt-cache madison "$p" 2>/dev/null | awk '{print $3}' | grep -qxF -- "$ver"; then args+=("$p=$ver"); held+=("$p"); fi ;;
-    esac
-  done < <(dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' 2>/dev/null | awk -v v="$cur" '$1 ~ /^ii/ && $3 == v {print $2}')
+offered=no
+apt-cache show "$mod" >/dev/null 2>&1 && offered=yes
+if [ "$offered" = no ] && [ "$check" = 0 ]; then
+  say "Refreshing the package lists (sudo apt-get update)..."
+  sudo apt-get update -qq || true
+  apt-cache show "$mod" >/dev/null 2>&1 && offered=yes
+fi
+if [ "$offered" = no ]; then
+  summary
+  say "This machine's package sources do not offer $mod."
+  exit 1
+fi
 
-  plan="$(apt-get -s install --allow-downgrades "${args[@]}" 2>&1)" || { say "apt cannot do it either way:"; printf '%s\n' "$plan" | tail -15; exit 1; }
-  removed="$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}')"
-  say "Would bring ${#held[@]} driver packages from $cur to $ver, and install $mod."
-  if [ -n "$removed" ]; then say "Would REMOVE: $(printf '%s' "$removed" | tr '\n' ' ')"; fi
-  other="$(printf '%s\n' "$removed" | grep -v '^nvidia-dkms-' | grep -v '^$' || true)"
-  if [ -n "$other" ] && [ "${FORCE:-0}" != 1 ]; then
-    say "That removes packages other than the on-machine driver build, so this stops here. Nothing was changed."
-    exit 1
-  fi
-  say "It would then hold those packages, so a later update does not undo this."
+# The same build inside and outside the kernel: nothing else to change.
+if apt-get -s install "$mod" >/dev/null 2>&1; then
+  say "Would install: $mod"
   [ "$check" = 1 ] && exit 0
-  read -r -p "Do it now? [y/N] " a
+  read -r -p "Install now? [y/N] " a
   [ "$a" = y ] || [ "$a" = Y ] || { say "Nothing was changed."; exit 0; }
-  sudo apt-get install -y --allow-downgrades "${args[@]}"
-  sudo apt-mark hold "${held[@]}" "$mod" >/dev/null
+  sudo apt-get install -y "$mod"
   sudo modprobe nvidia
   nvidia-smi
   exit 0
 fi
 
-# 2. A driver built on the machine (DKMS).
-if command -v dkms >/dev/null && dkms status 2>/dev/null | grep -qi nvidia; then
-  say "The driver is built on this machine (DKMS):"
-  dkms status | grep -i nvidia
-  say "Would install linux-headers-$k if missing, then build the driver for $k."
-  [ "$check" = 1 ] && exit 0
-  read -r -p "Build now? [y/N] " a
-  [ "$a" = y ] || [ "$a" = Y ] || { say "Nothing was changed."; exit 0; }
-  [ -d "/lib/modules/$k/build" ] || sudo apt-get install -y "linux-headers-$k"
-  sudo dkms autoinstall -k "$k"
-  sudo modprobe nvidia
-  nvidia-smi
-  exit 0
+# The modules for this kernel were built for another build of the driver than
+# the one installed. Bring the rest of the driver to the build they need, in
+# one transaction.
+base="$(apt-cache show "$mod" 2>/dev/null | sed -n 's/^Depends: //p' | head -1 | tr ',' '\n' | sed -n "s/.*$common ([<>=]* *\([^)]*\)).*/\1/p" | head -1)"
+base="${base%-[0-9]}"
+if [ -z "$base" ]; then
+  summary
+  say "Cannot tell which driver build $mod needs."
+  exit 1
+fi
+ver="$(apt-cache madison "$common" 2>/dev/null | awk '{print $3}' | grep -F -- "$base" | head -1)"
+say "Build the $k modules need: $base"
+if [ -z "$ver" ]; then
+  summary
+  say "That build of the driver is no longer offered by this machine's package sources."
+  exit 1
 fi
 
-say "No NVIDIA module package and no DKMS driver was found, so there is nothing to copy the choice of driver from."
-say "NVIDIA packages installed:"
-dpkg-query -W -f='  ${Package} ${Version}\n' '*nvidia*' 2>/dev/null | head -30
-say "Driver files on disk:"
-find /lib/modules -name 'nvidia.ko*' 2>/dev/null | sed 's/^/  /'
-exit 1
+args=("$mod")
+held=()
+while read -r p; do
+  [ -n "$p" ] || continue
+  case "$p" in
+    nvidia-dkms-*) args+=("$p-") ;;   # built on the machine; replaced by the ready-made modules
+    *) if apt-cache madison "$p" 2>/dev/null | awk '{print $3}' | grep -qxF -- "$ver"; then args+=("$p=$ver"); held+=("$p"); fi ;;
+  esac
+done < <(installed | awk -v v="$cur" '$2 == v {print $1}')
+
+if ! plan="$(apt-get -s install --allow-downgrades "${args[@]}" 2>&1)"; then
+  summary
+  say "apt cannot do it: $(printf '%s\n' "$plan" | grep -m1 -i 'depends\|E:' || true)"
+  exit 1
+fi
+removed="$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}' | tr '\n' ' ')"
+other="$(printf '%s\n' "$plan" | awk '$1 == "Remv" && $2 !~ /^nvidia-dkms-/ {print $2}' | tr '\n' ' ')"
+say "Would bring ${#held[@]} driver packages from $cur to $ver, and install $mod."
+[ -n "$removed" ] && say "Would remove: $removed"
+if [ -n "$other" ] && [ "${FORCE:-0}" != 1 ]; then
+  summary
+  say "That removes packages other than the on-machine driver build, so this stops here. Nothing was changed."
+  exit 1
+fi
+say "It would then hold those packages, so a later update does not undo this."
+[ "$check" = 1 ] && { say "LOOKS OK. Nothing was changed."; exit 0; }
+read -r -p "Do it now? [y/N] " a
+[ "$a" = y ] || [ "$a" = Y ] || { say "Nothing was changed."; exit 0; }
+sudo apt-get install -y --allow-downgrades "${args[@]}"
+sudo apt-mark hold "${held[@]}" "$mod" >/dev/null
+sudo modprobe nvidia
+nvidia-smi

@@ -16,9 +16,11 @@ bash model-serving/nvidia/driver --check   # what it found and would do; changes
 bash model-serving/nvidia/driver           # the same, then asks before installing
 ```
 
-The script looks at which driver packages are installed for the other kernel
-and installs the same ones for this kernel (or rebuilds a DKMS driver for
-it), loads the driver and runs `nvidia-smi`. It does not change which kernel
+The script reads which driver the machine has (for example
+`nvidia-driver-580-open`), installs the ready-made modules of that driver for
+the running kernel (`linux-modules-nvidia-580-open-<kernel>`), loads the
+driver and runs `nvidia-smi`. When it cannot go on it prints one `SUMMARY:`
+line with everything needed to see why. It does not change which kernel
 the machine starts on and does not restart it.
 
 **When the versions do not match.** The driver has a part inside the kernel
