@@ -1,0 +1,23 @@
+# model-serving
+
+Scripts and runbooks for serving language models on machines we or our
+clients run: one folder per serving approach, one script and one page per
+model and machine. Each script is meant to be fetched and run on the machine
+itself with as little typing as possible:
+
+```bash
+git clone https://github.com/Catalyst-Partners-Bahamas/model-serving
+bash model-serving/<approach>/<script>
+```
+
+| Approach | Script | Model | Machine | Page |
+|---|---|---|---|---|
+| vLLM | `vllm/qwen4-spark` | Qwen4-35B-A3B (FP8) | NVIDIA DGX Spark, 128 GB | [vllm/qwen4-spark.md](vllm/qwen4-spark.md) |
+
+## Rules for what goes here
+
+- This repository is public. Nothing about a client, no addresses, no keys.
+- A script reads anything secret (a Hugging Face token, an API key) from the
+  environment and never contains one.
+- Each page says where its settings come from and what was not verified.
+- Script names are short, because some of them get typed by hand.

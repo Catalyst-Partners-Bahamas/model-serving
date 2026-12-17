@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Serves Qwen4-35B-A3B (Alibaba's official FP8 files) with vLLM on one NVIDIA
+# DGX Spark or a machine built on it (128 GB, ARM64), as an OpenAI-compatible
+# server on port 8000 that restarts with the machine.
+#
+#   bash model-serving/vllm/qwen4-spark          start, or restart after a change
+#   THINKING=on bash model-serving/vllm/qwen4-spark   leave the model's thinking on
+#   docker logs -f qwen4                          watch it load
+#   docker rm -f qwen4                            stop and remove it (downloads are kept)
+#
+# Settings are the vLLM project's recipe for this model on this hardware
+# (https://recipes.vllm.ai/Qwen/Qwen4-35B-A3B?hardware=dgx_spark_gb10), with the
+# KV cache type that recipe's own note gives for the `qwen4` image. See
+# vllm/qwen4-spark.md before changing any of them.
+set -euo pipefail
+
+NAME="${NAME:-qwen4}"
+PORT="${PORT:-8000}"
+IMAGE="${IMAGE:-vllm/vllm-openai:qwen4}"
+MODEL="${MODEL:-Qwen/Qwen4-35B-A3B-FP8}"
+# Above about 0.68 a Spark has frozen outright rather than failing cleanly.
+GPU_UTIL="${GPU_UTIL:-0.62}"
+
+command -v docker >/dev/null || { echo "docker is not installed" >&2; exit 1; }
+docker info >/dev/null 2>&1 || { echo "this user cannot use docker: sudo usermod -aG docker \$USER, then sign out and in" >&2; exit 1; }
+
+# Classification and tool use want direct answers; the model thinks first unless told not to.
+thinking=(--default-chat-template-kwargs '{"enable_thinking":false}')
+[ "${THINKING:-off}" = on ] && thinking=()
+
+mkdir -p "$HOME/.cache/huggingface"
+docker rm -f "$NAME" >/dev/null 2>&1 || true
+
+docker run -d --name "$NAME" --restart always \
+  --gpus all --ipc=host -p "${PORT}:8000" \
+  -v "$HOME/.cache/huggingface:/root/.cache/huggingface" \
+  -e VLLM_USE_RUST_FRONTEND=1 \
+  -e "HF_TOKEN=${HF_TOKEN:-}" \
+  "$IMAGE" "$MODEL" \
+  --served-model-name "$NAME" \
+  --trust-remote-code \
+  --max-model-len 262144 \
+  --gpu-memory-utilization "$GPU_UTIL" \
+  --max-num-seqs 8 \
+  --disable-flashinfer-autotune \
+  --kv-cache-dtype fp8 \
+  --enable-auto-tool-choice \
+  --tool-call-parser qwen4 \
+  --reasoning-parser qwen4 \
+  "${thinking[@]}" >/dev/null
+
+echo "Started. The first start downloads about 70 GB. Watch it with: docker logs -f $NAME"
+echo "Ready when the log says: OpenAI server is ready to accept requests"
+echo "Then, from another machine: curl http://<this machine>:${PORT}/v1/models"
