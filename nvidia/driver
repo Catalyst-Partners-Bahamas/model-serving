@@ -97,17 +97,20 @@ fi
 
 args=("$mod")
 held=()
-# Kernel packages an interrupted update unpacked and never set up: a kernel
-# left like that cannot start, and setting it up now would make it the one
-# the machine starts on. Take them off again, so the machine keeps starting
-# the kernel it runs.
+# Packages of a kernel newer than the one running. The driver is being matched
+# to the running kernel, so a newer kernel would have no driver, and it is the
+# one the machine would start on next. Take it off, so the machine keeps
+# starting the kernel it runs.
+abi() { printf '%s' "$1" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+-[0-9]+' | head -1; }
+newer() { [ -n "$1" ] && [ "$1" != "$kabi" ] && [ "$(printf '%s\n%s\n' "$1" "$kabi" | sort -V | tail -1)" = "$1" ]; }
+kabi="$(abi "$k")"
 gone=()
-while read -r st p; do
+while read -r p v; do
   [ -n "$p" ] || continue
-  [ "$st" != ii ] || continue
-  case "$p" in *"$k"*) continue ;; esac
-  gone+=("$p"); args+=("$p-")
-done < <(state 'linux-image-*' 'linux-headers-*' 'linux-modules-*' 'linux-nvidia-*' 'linux-objects-*' 'linux-signatures-*')
+  a="$(abi "$p")"
+  [ -n "$a" ] || a="$(abi "$v")"
+  if newer "$a"; then gone+=("$p"); args+=("$p-"); fi
+done < <(installed 'linux-image-*' 'linux-headers-*' 'linux-modules-*' 'linux-nvidia-*' 'linux-objects-*' 'linux-signatures-*')
 while read -r p; do
   [ -n "$p" ] || continue
   case "$p" in
@@ -124,7 +127,7 @@ fi
 removed="$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}' | tr '\n' ' ')"
 other="$(printf '%s\n' "$plan" | awk '$1 == "Remv" && $2 !~ /^nvidia-dkms-/ {print $2}' | grep -vxF -f <(printf '%s\n' "${gone[@]:-}") | tr '\n' ' ' || true)"
 say "Would bring ${#held[@]} driver packages from $cur to $ver, and install $mod."
-[ "${#gone[@]}" -gt 0 ] && say "Would take off ${#gone[@]} kernel packages the interrupted update never set up (none for $k)."
+[ "${#gone[@]}" -gt 0 ] && say "Would take off ${#gone[@]} packages of newer kernels, so the machine keeps starting $k."
 [ -n "$removed" ] && say "Would remove: $removed"
 if [ -n "$other" ] && [ "${FORCE:-0}" != 1 ]; then
   summary

@@ -33,11 +33,11 @@ undo it. It lists what it would change first, and stops without changing
 anything if apt would remove any other package. Release the hold later with
 `sudo apt-mark unhold <packages>` when the machine is updated properly.
 
-**When an update was interrupted.** Packages an update unpacked and never set
-up count as the installed driver. Kernel packages left that way (a newer
-kernel with no initrd, which cannot start) are taken off again in the same
-transaction, so the machine keeps starting the kernel it runs and cannot
-land on a half-installed one at its next restart.
+**A newer kernel on the machine.** Matching the driver to the running kernel
+leaves any newer kernel without one, and a newer kernel is what the machine
+would start on next. Its packages are taken off in the same transaction, so
+the machine keeps starting the kernel it runs. Packages an interrupted update
+unpacked and never set up are treated like installed ones.
 
 If the package sources do not offer the driver for the running kernel, it
 says so and lists what they do offer. The other route is to start the machine
