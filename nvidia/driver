@@ -15,7 +15,9 @@ check=0
 [ "${1:-}" = "--check" ] && check=1
 k="$(uname -r)"
 say() { printf '%s\n' "$*"; }
-installed() { { dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' "$@" 2>/dev/null || true; } | awk '$1 ~ /^ii/ {print $2 " " $3}'; }
+installed() { { dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' "$@" 2>/dev/null || true; } | awk '$1 ~ /^i/ {print $2 " " $3}'; }
+# The same, with the state: "ii" is set up, anything else starting with i is only unpacked.
+state() { { dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' "$@" 2>/dev/null || true; } | awk '$1 ~ /^i/ {print $1 " " $2}'; }
 
 say "Running kernel: $k"
 
@@ -95,6 +97,17 @@ fi
 
 args=("$mod")
 held=()
+# Kernel packages an interrupted update unpacked and never set up: a kernel
+# left like that cannot start, and setting it up now would make it the one
+# the machine starts on. Take them off again, so the machine keeps starting
+# the kernel it runs.
+gone=()
+while read -r st p; do
+  [ -n "$p" ] || continue
+  [ "$st" != ii ] || continue
+  case "$p" in *"$k"*) continue ;; esac
+  gone+=("$p"); args+=("$p-")
+done < <(state 'linux-image-*' 'linux-headers-*' 'linux-modules-*' 'linux-nvidia-*' 'linux-objects-*' 'linux-signatures-*')
 while read -r p; do
   [ -n "$p" ] || continue
   case "$p" in
@@ -109,12 +122,14 @@ if ! plan="$(apt-get -s install --allow-downgrades "${args[@]}" 2>&1)"; then
   exit 1
 fi
 removed="$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}' | tr '\n' ' ')"
-other="$(printf '%s\n' "$plan" | awk '$1 == "Remv" && $2 !~ /^nvidia-dkms-/ {print $2}' | tr '\n' ' ')"
+other="$(printf '%s\n' "$plan" | awk '$1 == "Remv" && $2 !~ /^nvidia-dkms-/ {print $2}' | grep -vxF -f <(printf '%s\n' "${gone[@]:-}") | tr '\n' ' ' || true)"
 say "Would bring ${#held[@]} driver packages from $cur to $ver, and install $mod."
+[ "${#gone[@]}" -gt 0 ] && say "Would take off ${#gone[@]} kernel packages the interrupted update never set up (none for $k)."
 [ -n "$removed" ] && say "Would remove: $removed"
 if [ -n "$other" ] && [ "${FORCE:-0}" != 1 ]; then
   summary
-  say "That removes packages other than the on-machine driver build, so this stops here. Nothing was changed."
+  say "Unexpected removals: $other"
+  say "That removes packages this script did not choose, so it stops here. Nothing was changed."
   exit 1
 fi
 say "It would then hold those packages, so a later update does not undo this."
