@@ -22,21 +22,24 @@ running="$(uname -r)"
 # The kernel that has the driver: newest first.
 target="$(find /lib/modules -name 'nvidia.ko*' 2>/dev/null | sed -n 's#^/lib/modules/\([^/]*\)/.*#\1#p' | sort -Vu | tail -1)"
 
+# The boot menu is often readable by root alone.
+readcfg() { if [ -r "$CFG" ]; then cat "$CFG"; else sudo cat "$CFG"; fi; }
+
 # Boot menu entries in order: "<top index>|<submenu id or ->|<entry id>|<kernel>"
 entries() {
-  awk '
+  readcfg | awk '
     function idof(line,   m) { if (match(line, /\$menuentry_id_option \047[^\047]+\047/)) { m = substr(line, RSTART, RLENGTH); sub(/^[^\047]*\047/, "", m); sub(/\047$/, "", m); return m } return "" }
     /^submenu / { sub_id = idof($0); top++; depth = 1; next }
     /^[ \t]*menuentry / { cur = idof($0); if (!sub_id) top++; want = 1; next }
     want && /^[ \t]*linux[ \t]/ { k = $2; sub(/^.*vmlinuz-/, "", k); printf "%d|%s|%s|%s\n", top - 1, (sub_id ? sub_id : "-"), cur, k; want = 0; next }
     /^}/ { sub_id = "" }
-  ' "$CFG"
+  '
 }
 
 look() {
   say "Running now:            $running"
   say "Driver is installed for: ${target:-no kernel}"
-  [ -r "$CFG" ] || die "Cannot read $CFG"
+  readcfg >/dev/null || die "Cannot read $CFG"
   first="$(entries | awk -F'|' '$1 == 0 && $2 == "-" {print $4; exit}')"
   say "Boot menu starts:       ${first:-unknown} (first entry)"
   say "Boot menu also holds:   $(entries | awk -F'|' '{print $4}' | sort -Vu | tr '\n' ' ')"
@@ -67,7 +70,7 @@ case "${1:-look}" in
   try)
     look
     pick
-    grep -q 'next_entry' "$CFG" || die "This boot menu cannot start an entry once (no next_entry support). Nothing was changed."
+    readcfg | grep -q 'next_entry' || die "This boot menu cannot start an entry once (no next_entry support). Nothing was changed."
     gw="$(ip route show default 2>/dev/null | awk '/default/ {print $3; exit}')"
     [ -n "$gw" ] || die "This machine has no default route to test the network with. Nothing was changed."
     if ping -c 2 -W 2 "$gw" >/dev/null 2>&1; then test_cmd="ping -c 3 -W 3 $gw"; how="reach $gw"
