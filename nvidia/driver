@@ -8,13 +8,14 @@
 #
 # It never changes which kernel the machine starts on and never restarts it.
 # See nvidia/driver.md.
-set -euo pipefail
+# No pipefail: a listing that matches nothing is an answer here, not a failure.
+set -eu
 
 check=0
 [ "${1:-}" = "--check" ] && check=1
 k="$(uname -r)"
 say() { printf '%s\n' "$*"; }
-installed() { dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' "$@" 2>/dev/null | awk '$1 ~ /^ii/ {print $2 " " $3}'; }
+installed() { { dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' "$@" 2>/dev/null || true; } | awk '$1 ~ /^ii/ {print $2 " " $3}'; }
 
 say "Running kernel: $k"
 
