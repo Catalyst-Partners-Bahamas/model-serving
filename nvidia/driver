@@ -80,22 +80,26 @@ fi
 # The modules for this kernel were built for another build of the driver than
 # the one installed. Bring the rest of the driver to the build they need, in
 # one transaction.
-base="$(apt-cache show "$mod" 2>/dev/null | sed -n 's/^Depends: //p' | head -1 | tr ',' '\n' | sed -n "s/.*$common ([<>=]* *\([^)]*\)).*/\1/p" | head -1)"
-base="${base%-[0-9]}"
-if [ -z "$base" ]; then
-  summary
-  say "Cannot tell which driver build $mod needs."
-  exit 1
-fi
-ver="$(apt-cache madison "$common" 2>/dev/null | awk '{print $3}' | grep -F -- "$base" | head -1)"
-say "Build the $k modules need: $base"
+# The modules may be offered in several builds; take one whose driver build is
+# still offered too.
+needs() { apt-cache show "$1" 2>/dev/null | sed -n 's/^Depends: //p' | head -1 | tr ',' '\n' | sed -n "s/.*$common ([<>=]* *\([^)]*\)).*/\1/p" | head -1 | sed 's/-[0-9]$//'; }
+base=""; ver=""; modver=""; tried=""
+for mv in $(apt-cache madison "$mod" 2>/dev/null | awk '{print $3}' | sort -Vru); do
+  b="$(needs "$mod=$mv")"
+  [ -n "$b" ] || continue
+  tried="$tried $b"
+  v="$(apt-cache madison "$common" 2>/dev/null | awk '{print $3}' | grep -F -- "$b" | head -1)"
+  if [ -n "$v" ]; then base="$b"; ver="$v"; modver="$mv"; break; fi
+done
 if [ -z "$ver" ]; then
+  base="${tried# }"; base="${base// /,}"
   summary
-  say "That build of the driver is no longer offered by this machine's package sources."
+  say "The modules for $k need driver build(s) [$base], and this machine's package sources no longer offer any of them."
   exit 1
 fi
+say "Build the $k modules need: $base (modules $modver)"
 
-args=("$mod")
+args=("$mod=$modver")
 held=()
 # Packages of a kernel newer than the one running. The driver is being matched
 # to the running kernel, so a newer kernel would have no driver, and it is the
