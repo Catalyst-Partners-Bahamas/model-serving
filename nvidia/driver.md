@@ -26,10 +26,13 @@ the machine starts on and does not restart it.
 **When the versions do not match.** The driver has a part inside the kernel
 and a part outside it, and both must be the same build. If the modules offered
 for the running kernel were built for another build than the one installed
-(apt says "unmet dependencies"), the script brings the rest of the driver to
-the build those modules need, in one transaction, removes the on-machine
-(DKMS) build of the driver, and holds the packages so a later update does not
-undo it. It lists what it would change first, and stops without changing
+(apt says "unmet dependencies"), the script looks for a pair that does match
+and rehearses each with apt. First it tries every offered build of the
+ready-made modules, with the rest of the driver brought to the build those
+modules need. If none can be installed, it tries the driver's DKMS package,
+which builds the kernel part on the machine for the running kernel (this adds
+`dkms` and the kernel's headers, and takes a few minutes). It makes the change
+in one transaction and holds the packages so a later update does not undo it. It lists what it would change first, and stops without changing
 anything if apt would remove any other package. Release the hold later with
 `sudo apt-mark unhold <packages>` when the machine is updated properly.
 

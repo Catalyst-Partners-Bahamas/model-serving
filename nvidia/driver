@@ -78,29 +78,24 @@ if apt-get -s install "$mod" >/dev/null 2>&1; then
 fi
 
 # The modules for this kernel were built for another build of the driver than
-# the one installed. Bring the rest of the driver to the build they need, in
-# one transaction.
-# The modules may be offered in several builds; take one whose driver build is
-# still offered too.
-needs() { apt-cache show "$1" 2>/dev/null | sed -n 's/^Depends: //p' | head -1 | tr ',' '\n' | sed -n "s/.*$common ([<>=]* *\([^)]*\)).*/\1/p" | head -1 | sed 's/-[0-9]$//'; }
-base=""; ver=""; modver=""; tried=""
-for mv in $(apt-cache madison "$mod" 2>/dev/null | awk '{print $3}' | sort -Vru); do
-  b="$(needs "$mod=$mv")"
-  [ -n "$b" ] || continue
-  tried="$tried $b"
-  v="$(apt-cache madison "$common" 2>/dev/null | awk '{print $3}' | grep -F -- "$b" | head -1)"
-  if [ -n "$v" ]; then base="$b"; ver="$v"; modver="$mv"; break; fi
-done
-if [ -z "$ver" ]; then
-  base="${tried# }"; base="${base// /,}"
-  summary
-  say "The modules for $k need driver build(s) [$base], and this machine's package sources no longer offer any of them."
-  exit 1
-fi
-say "Build the $k modules need: $base (modules $modver)"
+# the one installed. Two ways to a matching pair, tried in this order, each
+# rehearsed with apt before anything is changed:
+#   A. ready-made modules for this kernel, with the rest of the driver brought
+#      to the build they were made for;
+#   B. the driver's DKMS package, which builds the modules on this machine for
+#      this kernel, with the rest of the driver brought to that same build.
+versions() { apt-cache madison "$1" 2>/dev/null | awk '{print $3}' | sort -Vru; }
+# The limits a build of the modules sets on the driver: lines of "op version".
+limits() { apt-cache show "$1" 2>/dev/null | sed -n 's/^Depends: //p' | head -1 | tr ',' '\n' | sed -n "s/^ *$common (\([<>=]*\) *\([^)]*\)).*/\1 \2/p"; }
+fits() { # version, limits
+  local op ref
+  while read -r op ref; do
+    [ -n "$op" ] || continue
+    case "$op" in '<='|'<') op=le ;; '>='|'>') op=ge ;; '=') op=eq ;; '<<') op=lt ;; '>>') op=gt ;; esac
+    dpkg --compare-versions "$1" "$op" "$ref" || return 1
+  done <<<"$2"
+}
 
-args=("$mod=$modver")
-held=()
 # Packages of a kernel newer than the one running. The driver is being matched
 # to the running kernel, so a newer kernel would have no driver, and it is the
 # one the machine would start on next. Take it off, so the machine keeps
@@ -108,44 +103,85 @@ held=()
 abi() { printf '%s' "$1" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+-[0-9]+' | head -1; }
 newer() { [ -n "$1" ] && [ "$1" != "$kabi" ] && [ "$(printf '%s\n%s\n' "$1" "$kabi" | sort -V | tail -1)" = "$1" ]; }
 kabi="$(abi "$k")"
-gone=()
+gone=(); off=()
 while read -r p v; do
   [ -n "$p" ] || continue
   a="$(abi "$p")"
   [ -n "$a" ] || a="$(abi "$v")"
-  if newer "$a"; then gone+=("$p"); args+=("$p-"); fi
+  if newer "$a"; then gone+=("$p"); off+=("$p-"); fi
 done < <(installed 'linux-image-*' 'linux-headers-*' 'linux-modules-*' 'linux-nvidia-*' 'linux-objects-*' 'linux-signatures-*')
-while read -r p; do
-  [ -n "$p" ] || continue
-  case "$p" in
-    nvidia-dkms-*) args+=("$p-") ;;   # built on the machine; replaced by the ready-made modules
-    *) if apt-cache madison "$p" 2>/dev/null | awk '{print $3}' | grep -qxF -- "$ver"; then args+=("$p=$ver"); held+=("$p"); fi ;;
-  esac
-done < <(installed | awk -v v="$cur" '$2 == v {print $1}')
+# Every installed package of the driver (all at the driver's version).
+family="$(installed | awk -v v="$cur" '$2 == v {print $1}')"
 
-if ! plan="$(apt-get -s install --allow-downgrades "${args[@]}" 2>&1)"; then
+pins() { # version, keep-dkms: sets args_p and held
+  args_p=(); held=()
+  local p
+  while read -r p; do
+    [ -n "$p" ] || continue
+    case "$p" in nvidia-dkms-*) [ "$2" = 1 ] || args_p+=("$p-"); continue ;; esac
+    if apt-cache madison "$p" 2>/dev/null | awk '{print $3}' | grep -qxF -- "$1"; then args_p+=("$p=$1"); held+=("$p"); fi
+  done <<<"$family"
+}
+why() { printf '%s\n' "$1" | grep -v '^NOTE:' | sed -n '/unmet dependencies/,$p' | sed -n '2p' | sed 's/^ *//' | cut -c1-120; }
+
+args=(); how=""; ver=""; log=""
+note() { log="$log$1"$'\n'; }
+
+for mv in $(versions "$mod"); do
+  lim="$(limits "$mod=$mv")"
+  found=0
+  for v in $(versions "$common"); do
+    fits "$v" "$lim" || continue
+    found=1
+    pins "$v" 0
+    try=("$mod=$mv" "${off[@]}" "${args_p[@]}")
+    if plan="$(apt-get -s install --allow-downgrades "${try[@]}" 2>&1)"; then
+      args=("${try[@]}"); how="modules $mv"; ver="$v"; keep=("${held[@]}" "$mod"); break 2
+    fi
+    note "A modules $mv + driver $v: $(why "$plan")"
+  done
+  [ "$found" = 1 ] || note "A modules $mv: need driver $(printf '%s' "$lim" | tr '\n' ' '); not offered"
+done
+
+dk="nvidia-dkms-${series}${flavour}"
+if [ -z "$how" ]; then
+  up="${cur%%-*}"
+  for v in $( { versions "$dk" | grep -F -- "$up" || true; versions "$dk" | grep -vF -- "$up" || true; } ); do
+    pins "$v" 1
+    try=("$dk=$v" "linux-headers-$k" "${off[@]}" "${args_p[@]}")
+    if plan="$(apt-get -s install --allow-downgrades "${try[@]}" 2>&1)"; then
+      args=("${try[@]}"); how="built here (DKMS)"; ver="$v"; keep=("${held[@]}" "$dk"); break
+    fi
+    note "B dkms $v: $(why "$plan")"
+  done
+  [ -n "$(versions "$dk")" ] || note "B: $dk is not offered"
+fi
+
+if [ -z "$how" ]; then
   summary
-  say "apt cannot do it. Its reasons:"
-  printf '%s\n' "$plan" | grep -v '^NOTE:' | sed -n '/unmet dependencies/,$p' | grep -v '^ *$' | cut -c1-150 | head -24
-  printf '%s\n' "$plan" | grep -q 'unmet dependencies' || printf '%s\n' "$plan" | grep -v '^NOTE:' | tail -8
+  say "No matching pair of driver and modules can be installed for $k. Tried:"
+  printf '%s' "$log" | head -30
   exit 1
 fi
+
 removed="$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}' | tr '\n' ' ')"
-other="$(printf '%s\n' "$plan" | awk '$1 == "Remv" && $2 !~ /^nvidia-dkms-/ {print $2}' | grep -vxF -f <(printf '%s\n' "${gone[@]:-}") | tr '\n' ' ' || true)"
-say "Would bring ${#held[@]} driver packages from $cur to $ver, and install $mod."
+other="$(printf '%s\n' "$plan" | awk '$1 == "Remv" && $2 !~ /^nvidia-dkms-/ {print $2}' | grep -vxF -f <(printf '%s\n' "${gone[@]:-}" "$family") | tr '\n' ' ' || true)"
+added="$(printf '%s\n' "$plan" | awk '$1 == "Inst" && $2 !~ /^\[/ && $3 !~ /^\[/ {print $2}' | tr '\n' ' ')"
+say "PLAN: driver $cur -> $ver; kernel part: $how"
 [ "${#gone[@]}" -gt 0 ] && say "Would take off ${#gone[@]} packages of newer kernels, so the machine keeps starting $k."
 [ -n "$removed" ] && say "Would remove: $removed"
+[ -n "$added" ] && say "Would add: $added"
 if [ -n "$other" ] && [ "${FORCE:-0}" != 1 ]; then
   summary
   say "Unexpected removals: $other"
   say "That removes packages this script did not choose, so it stops here. Nothing was changed."
   exit 1
 fi
-say "It would then hold those packages, so a later update does not undo this."
+say "It would then hold the driver packages, so a later update does not undo this."
 [ "$check" = 1 ] && { say "LOOKS OK. Nothing was changed."; exit 0; }
 read -r -p "Do it now? [y/N] " a
 [ "$a" = y ] || [ "$a" = Y ] || { say "Nothing was changed."; exit 0; }
 sudo apt-get install -y --allow-downgrades "${args[@]}"
-sudo apt-mark hold "${held[@]}" "$mod" >/dev/null
+sudo apt-mark hold "${keep[@]}" >/dev/null
 sudo modprobe nvidia
 nvidia-smi
