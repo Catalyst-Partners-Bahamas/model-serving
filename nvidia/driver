@@ -125,7 +125,9 @@ done < <(installed | awk -v v="$cur" '$2 == v {print $1}')
 
 if ! plan="$(apt-get -s install --allow-downgrades "${args[@]}" 2>&1)"; then
   summary
-  say "apt cannot do it: $(printf '%s\n' "$plan" | grep -m1 -i 'depends\|E:' || true)"
+  say "apt cannot do it. Its reasons:"
+  printf '%s\n' "$plan" | grep -v '^NOTE:' | sed -n '/unmet dependencies/,$p' | grep -v '^ *$' | cut -c1-150 | head -24
+  printf '%s\n' "$plan" | grep -q 'unmet dependencies' || printf '%s\n' "$plan" | grep -v '^NOTE:' | tail -8
   exit 1
 fi
 removed="$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}' | tr '\n' ' ')"
