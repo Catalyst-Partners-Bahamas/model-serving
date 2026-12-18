@@ -21,7 +21,17 @@ state() { { dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' "$@" 
 
 say "Running kernel: $k"
 
-if modinfo nvidia >/dev/null 2>&1; then
+# With Secure Boot on, the kernel only loads modules signed by a key the
+# machine trusts. One built on the machine (DKMS) is signed by a key that has
+# to be approved at the machine's own screen, so it does not count here.
+sbon() { mokutil --sb-state 2>/dev/null | grep -qi enabled; }
+loadable() {
+  modinfo nvidia >/dev/null 2>&1 || return 1
+  [ -d /sys/module/nvidia ] && return 0
+  sbon || return 0
+  modinfo -F signer nvidia 2>/dev/null | grep -qi canonical
+}
+if loadable; then
   say "The driver is installed for this kernel."
   if [ "$check" = 0 ]; then sudo modprobe nvidia && nvidia-smi; fi
   exit 0
@@ -78,12 +88,16 @@ if apt-get -s install "$mod" >/dev/null 2>&1; then
 fi
 
 # The modules for this kernel were built for another build of the driver than
-# the one installed. Two ways to a matching pair, tried in this order, each
+# the one installed. Three ways to a matching pair, tried in this order, each
 # rehearsed with apt before anything is changed:
 #   A. ready-made modules for this kernel, with the rest of the driver brought
-#      to the build they were made for;
-#   B. the driver's DKMS package, which builds the modules on this machine for
-#      this kernel, with the rest of the driver brought to that same build.
+#      to the build they were made for, from this machine's package sources;
+#   C. the same, with that build of the driver downloaded from Ubuntu's
+#      archive of superseded builds (launchpad.net), when the package sources
+#      no longer offer it;
+#   B. the driver's DKMS package, which builds the modules on this machine.
+#      Not tried with Secure Boot on: the result would not load until someone
+#      approves a key at the machine's own screen.
 versions() { apt-cache madison "$1" 2>/dev/null | awk '{print $3}' | sort -Vru; }
 # The limits a build of the modules sets on the driver: lines of "op version".
 limits() { apt-cache show "$1" 2>/dev/null | sed -n 's/^Depends: //p' | head -1 | tr ',' '\n' | sed -n "s/^ *$common (\([<>=]*\) *\([^)]*\)).*/\1 \2/p"; }
@@ -124,6 +138,46 @@ pins() { # version, keep-dkms: sets args_p and held
 }
 why() { printf '%s\n' "$1" | grep -v '^NOTE:' | sed -n '/unmet dependencies/,$p' | sed -n '2p' | sed 's/^ *//' | cut -c1-120; }
 
+# Ubuntu's archive of superseded builds.
+LP="https://launchpad.net/ubuntu/+archive/primary"
+arch="$(dpkg --print-architecture)"
+code="$(. /etc/os-release 2>/dev/null; printf '%s' "${VERSION_CODENAME:-}")"
+cache="${XDG_CACHE_HOME:-$HOME/.cache}/model-serving/nvidia"
+lpversions() {
+  curl -fsSL -m 60 "https://api.launchpad.net/1.0/ubuntu/+archive/primary?ws.op=getPublishedBinaries&binary_name=$common&exact_match=true&ws.size=150&distro_arch_series=https://api.launchpad.net/1.0/ubuntu/$code/$arch" 2>/dev/null \
+    | python3 -c 'import sys,json
+for e in json.load(sys.stdin).get("entries",[]): print(e["binary_package_version"])' 2>/dev/null | sort -Vru
+}
+lpfile() { # package, version: prints the downloaded file's path; 1 = no such file, 2 = download trouble
+  local a f r
+  mkdir -p "$cache"
+  for a in "$arch" all; do
+    f="$cache/${1}_${2}_$a.deb"
+    [ -s "$f" ] && { printf '%s\n' "$f"; return 0; }
+    r=0; curl -fsSL -m 900 -o "$f.part" "$LP/+files/${1}_${2}_$a.deb" 2>/dev/null || r=$?
+    if [ "$r" = 0 ]; then mv "$f.part" "$f"; printf '%s\n' "$f"; return 0; fi
+    rm -f "$f.part"
+    [ "$r" = 22 ] || return 2          # anything but "not found": do not guess
+  done
+  return 1
+}
+fetch() { # version: sets args_p (files, and removals) and held
+  args_p=(); held=()
+  local p n f up="${cur%%-*}" new="${1%%-*}"
+  lpfile "$common" "$1" >/dev/null || return 1
+  while read -r p; do
+    [ -n "$p" ] || continue
+    case "$p" in nvidia-dkms-*) args_p+=("$p-"); continue ;; esac
+    n="${p//$up/$new}"                 # some package names carry the build
+    if f="$(lpfile "$n" "$1")"; then
+      args_p+=("$f"); held+=("$n"); [ "$n" = "$p" ] || args_p+=("$p-")
+    else
+      [ "$?" = 1 ] || return 1
+      args_p+=("$p-")                  # not part of that build
+    fi
+  done <<<"$family"
+}
+
 args=(); how=""; ver=""; log=""
 note() { log="$log$1"$'\n'; }
 
@@ -134,23 +188,42 @@ for mv in $(versions "$mod"); do
     fits "$v" "$lim" || continue
     found=1
     pins "$v" 0
-    try=("$mod=$mv" "${off[@]}" "${args_p[@]}")
-    if plan="$(apt-get -s install --allow-downgrades "${try[@]}" 2>&1)"; then
-      args=("${try[@]}"); how="modules $mv"; ver="$v"; keep=("${held[@]}" "$mod"); break 2
+    try=("$mod=$mv" ${off[@]+"${off[@]}"} ${args_p[@]+"${args_p[@]}"})
+    if plan="$(apt-get -s install --allow-downgrades --allow-change-held-packages "${try[@]}" 2>&1)"; then
+      args=("${try[@]}"); how="modules $mv"; ver="$v"; keep=(${held[@]+"${held[@]}"} "$mod"); break 2
     fi
     note "A modules $mv + driver $v: $(why "$plan")"
   done
   [ "$found" = 1 ] || note "A modules $mv: need driver $(printf '%s' "$lim" | tr '\n' ' '); not offered"
 done
 
-dk="nvidia-dkms-${series}${flavour}"
 if [ -z "$how" ]; then
+  [ -n "${lpv=$(lpversions)}" ] || note "C: could not reach Ubuntu's archive (launchpad.net)"
+  for mv in $(versions "$mod"); do
+    lim="$(limits "$mod=$mv")"
+    for v in $lpv; do
+      fits "$v" "$lim" || continue
+      say "Downloading driver build $v from Ubuntu's archive into $cache ..."
+      if ! fetch "$v"; then note "C modules $mv + driver $v: download failed"; continue; fi
+      try=("$mod=$mv" ${off[@]+"${off[@]}"} ${args_p[@]+"${args_p[@]}"})
+      if plan="$(apt-get -s install --allow-downgrades --allow-change-held-packages "${try[@]}" 2>&1)"; then
+        args=("${try[@]}"); how="modules $mv, driver from Ubuntu's archive"; ver="$v"; keep=(${held[@]+"${held[@]}"} "$mod"); break 2
+      fi
+      note "C modules $mv + driver $v: $(why "$plan")"
+    done
+  done
+fi
+
+dk="nvidia-dkms-${series}${flavour}"
+if [ -z "$how" ] && sbon; then
+  note "B: not tried; Secure Boot is on, so a module built here would not load"
+elif [ -z "$how" ]; then
   up="${cur%%-*}"
   for v in $( { versions "$dk" | grep -F -- "$up" || true; versions "$dk" | grep -vF -- "$up" || true; } ); do
     pins "$v" 1
-    try=("$dk=$v" "linux-headers-$k" "${off[@]}" "${args_p[@]}")
-    if plan="$(apt-get -s install --allow-downgrades "${try[@]}" 2>&1)"; then
-      args=("${try[@]}"); how="built here (DKMS)"; ver="$v"; keep=("${held[@]}" "$dk"); break
+    try=("$dk=$v" "linux-headers-$k" ${off[@]+"${off[@]}"} ${args_p[@]+"${args_p[@]}"})
+    if plan="$(apt-get -s install --allow-downgrades --allow-change-held-packages "${try[@]}" 2>&1)"; then
+      args=("${try[@]}"); how="built here (DKMS)"; ver="$v"; keep=(${held[@]+"${held[@]}"} "$dk"); break
     fi
     note "B dkms $v: $(why "$plan")"
   done
@@ -166,7 +239,7 @@ fi
 
 removed="$(printf '%s\n' "$plan" | awk '$1 == "Remv" {print $2}' | tr '\n' ' ')"
 other="$(printf '%s\n' "$plan" | awk '$1 == "Remv" && $2 !~ /^nvidia-dkms-/ {print $2}' | grep -vxF -f <(printf '%s\n' "${gone[@]:-}" "$family") | tr '\n' ' ' || true)"
-added="$(printf '%s\n' "$plan" | awk '$1 == "Inst" && $2 !~ /^\[/ && $3 !~ /^\[/ {print $2}' | tr '\n' ' ')"
+added="$(printf '%s\n' "$plan" | awk '$1 == "Inst" && $3 !~ /^\[/ {print $2}' | tr '\n' ' ')"
 say "PLAN: driver $cur -> $ver; kernel part: $how"
 [ "${#gone[@]}" -gt 0 ] && say "Would take off ${#gone[@]} packages of newer kernels, so the machine keeps starting $k."
 [ -n "$removed" ] && say "Would remove: $removed"
@@ -178,10 +251,10 @@ if [ -n "$other" ] && [ "${FORCE:-0}" != 1 ]; then
   exit 1
 fi
 say "It would then hold the driver packages, so a later update does not undo this."
-[ "$check" = 1 ] && { say "LOOKS OK. Nothing was changed."; exit 0; }
+[ "$check" = 1 ] && { say "LOOKS OK. Nothing was installed or removed."; exit 0; }
 read -r -p "Do it now? [y/N] " a
 [ "$a" = y ] || [ "$a" = Y ] || { say "Nothing was changed."; exit 0; }
-sudo apt-get install -y --allow-downgrades "${args[@]}"
+sudo apt-get install -y --allow-downgrades --allow-change-held-packages "${args[@]}"
 sudo apt-mark hold "${keep[@]}" >/dev/null
 sudo modprobe nvidia
 nvidia-smi

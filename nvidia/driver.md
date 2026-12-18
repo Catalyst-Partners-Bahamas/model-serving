@@ -29,9 +29,13 @@ for the running kernel were built for another build than the one installed
 (apt says "unmet dependencies"), the script looks for a pair that does match
 and rehearses each with apt. First it tries every offered build of the
 ready-made modules, with the rest of the driver brought to the build those
-modules need. If none can be installed, it tries the driver's DKMS package,
-which builds the kernel part on the machine for the running kernel (this adds
-`dkms` and the kernel's headers, and takes a few minutes). It makes the change
+modules need. If the package sources no longer offer that build, it downloads
+it from Ubuntu's archive of superseded builds (launchpad.net, over HTTPS, into
+`~/.cache/model-serving/nvidia`; `--check` downloads too, and installs
+nothing). Only if that fails does it try the driver's DKMS package, which
+builds the kernel part on the machine, and never with Secure Boot on: a module
+built on the machine is signed by a key that someone must approve at the
+machine's own screen, so over a remote session it would never load. It makes the change
 in one transaction and holds the packages so a later update does not undo it. It lists what it would change first, and stops without changing
 anything if apt would remove any other package. Release the hold later with
 `sudo apt-mark unhold <packages>` when the machine is updated properly.
