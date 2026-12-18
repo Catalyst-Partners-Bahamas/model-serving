@@ -15,9 +15,9 @@ check=0
 [ "${1:-}" = "--check" ] && check=1
 k="$(uname -r)"
 say() { printf '%s\n' "$*"; }
-installed() { { dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' "$@" 2>/dev/null || true; } | awk '$1 ~ /^i/ {print $2 " " $3}'; }
-# The same, with the state: "ii" is set up, anything else starting with i is only unpacked.
-state() { { dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' "$@" 2>/dev/null || true; } | awk '$1 ~ /^i/ {print $1 " " $2}'; }
+installed() { { dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' "$@" 2>/dev/null || true; } | awk '$1 ~ /^.[^nc]/ {print $2 " " $3}'; }
+# The same, with the state: first letter what is wanted (i install, h hold), second what is there (n nothing, c only settings left).
+state() { { dpkg-query -W -f='${db:Status-Abbrev} ${Package} ${Version}\n' "$@" 2>/dev/null || true; } | awk '$1 ~ /^.[^nc]/ {print $1 " " $2}'; }
 
 say "Running kernel: $k"
 
